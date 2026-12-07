@@ -214,8 +214,18 @@ if err != nil { ... }
 defer exp.Shutdown(ctx)
 ```
 
+The tag is added to the engine, so every handler on it gets it: a service that also
+sends to Datadog starts sending `appName` there too. To avoid that, create the
+engine with `stats.NewEngine(..., stats.T("appName", "my-service"))` and leave
+`AppName` empty. A collector that reads `service` before `appName` names a series
+after its `service` tag when it has one, so `appName` does not fix those.
+
 Call it before deriving engines with `WithTags` or `WithPrefix`, which inherit the
 tags the engine has at that moment.
+
+`StartExporter` always starts its own listener. If the service already runs an HTTP
+server, skip it: register `prometheus.DefaultHandler` (or your own `Handler`) with
+`stats.Register` and mount it on your existing mux, as in the first example.
 
 `Handler` has no `NewHandler` constructor; `DefaultHandler` is a ready-to-use zero-config
 instance. Construct your own `&prometheus.Handler{}` literal instead if you need to set

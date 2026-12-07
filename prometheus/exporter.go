@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"time"
@@ -15,7 +16,19 @@ import (
 // service that owns the series. Collectors that derive a service name from the
 // metrics read "service", then "appName"; "appName" is the default because many
 // services already use "service" for the name of a downstream.
+//
+// Because "service" is read first, the tag does not rescue a series that also
+// carries a "service" tag (a downstream's name, say): the collector names it after
+// that value, not after AppName. Rename the downstream tag to fix those series.
 const DefaultAppNameTag = "appName"
+
+// Defaults for the metrics server's timeouts, used when the matching
+// ExporterConfig field is zero.
+const (
+	DefaultReadHeaderTimeout = 10 * time.Second
+	DefaultWriteTimeout      = 30 * time.Second
+	DefaultIdleTimeout       = 60 * time.Second
+)
 
 // ExporterConfig configures StartExporter.
 type ExporterConfig struct {
@@ -43,15 +56,15 @@ type ExporterConfig struct {
 	// It is ignored when Handler is set.
 	MetricTimeout time.Duration
 
-	// ReadHeaderTimeout bounds reading request headers. The default is 10s.
+	// ReadHeaderTimeout bounds reading request headers. The default is DefaultReadHeaderTimeout.
 	ReadHeaderTimeout time.Duration
 
 	// WriteTimeout bounds writing a response, so a slow reader of /metrics
-	// cannot hold a connection open. The default is 30s.
+	// cannot hold a connection open. The default is DefaultWriteTimeout.
 	WriteTimeout time.Duration
 
 	// IdleTimeout bounds how long an idle keep-alive connection is kept. The
-	// default is 60s.
+	// default is DefaultIdleTimeout.
 	IdleTimeout time.Duration
 }
 
@@ -75,6 +88,11 @@ type Exporter struct {
 // engine. Neither write is synchronized with the engine's readers, so call it
 // before the engine is used from other goroutines, and before creating any engine
 // derived from cfg.Engine (WithTags, WithPrefix), which would not inherit the tag.
+// The tag is added to the engine, so every handler registered on it receives the
+// tag, not only this one: a service that also sends to Datadog starts sending
+// appName there too. A service that must not change what its other handlers see
+// can build its engine with stats.NewEngine(..., stats.T("appName", name)) and
+// leave AppName empty.
 // AppName replaces an existing tag of the same name on the engine. Calling it
 // again on the same engine keeps a single tag (it is deduplicated by name), but
 // every call registers its handler again, so a handler shared between calls
@@ -98,13 +116,13 @@ func StartExporter(cfg ExporterConfig) (*Exporter, error) {
 		handler = &Handler{MetricTimeout: cfg.MetricTimeout}
 	}
 
-	readHeaderTimeout := cmp.Or(cfg.ReadHeaderTimeout, 10*time.Second)
-	writeTimeout := cmp.Or(cfg.WriteTimeout, 30*time.Second)
-	idleTimeout := cmp.Or(cfg.IdleTimeout, 60*time.Second)
+	readHeaderTimeout := cmp.Or(cfg.ReadHeaderTimeout, DefaultReadHeaderTimeout)
+	writeTimeout := cmp.Or(cfg.WriteTimeout, DefaultWriteTimeout)
+	idleTimeout := cmp.Or(cfg.IdleTimeout, DefaultIdleTimeout)
 
 	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("prometheus: listen on %q: %w", cfg.Addr, err)
 	}
 
 	// Tag the engine only once the listener is bound, so a failed start leaves it untouched.

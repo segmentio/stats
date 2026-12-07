@@ -196,8 +196,8 @@ func TestStartExporterDefaultsAndTimeouts(t *testing.T) {
 }
 
 func TestStartExporterDefaultEngine(t *testing.T) {
-	saved := stats.DefaultEngine.Tags
-	t.Cleanup(func() { stats.DefaultEngine.Tags = saved })
+	savedTags, savedHandler := stats.DefaultEngine.Tags, stats.DefaultEngine.Handler
+	t.Cleanup(func() { stats.DefaultEngine.Tags, stats.DefaultEngine.Handler = savedTags, savedHandler })
 
 	e, err := StartExporter(ExporterConfig{Addr: "127.0.0.1:0", AppName: "my-app"})
 	if err != nil {
