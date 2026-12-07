@@ -12,16 +12,6 @@ import (
 	"github.com/segmentio/stats/v5"
 )
 
-// DefaultAppNameTag is the tag the exporter adds to the engine to identify the
-// service that owns the series. Collectors that derive a service name from the
-// metrics read "service", then "appName"; "appName" is the default because many
-// services already use "service" for the name of a downstream.
-//
-// Because "service" is read first, the tag does not rescue a series that also
-// carries a "service" tag (a downstream's name, say): the collector names it after
-// that value, not after AppName. Rename the downstream tag to fix those series.
-const DefaultAppNameTag = "appName"
-
 // Defaults for the metrics server's timeouts, used when the matching
 // ExporterConfig field is zero.
 const (
@@ -36,16 +26,8 @@ type ExporterConfig struct {
 	// It is required.
 	Addr string
 
-	// AppName is the value of the app name tag added to every series. Empty
-	// adds no tag.
-	AppName string
-
-	// AppNameTag is the name of the tag carrying AppName. The default is
-	// DefaultAppNameTag.
-	AppNameTag string
-
-	// Engine is the engine the handler is registered on and the tag is added
-	// to. The default is stats.DefaultEngine.
+	// Engine is the engine the handler is registered on. The default is
+	// stats.DefaultEngine.
 	Engine *stats.Engine
 
 	// Handler serves the metrics. The default is a new Handler using
@@ -84,19 +66,17 @@ type Exporter struct {
 // addition to any handler already registered on the engine, which keeps running
 // unchanged.
 //
-// It adds the app name tag to the engine's tags and registers the handler on the
-// engine. Neither write is synchronized with the engine's readers, so call it
-// before the engine is used from other goroutines, and before creating any engine
-// derived from cfg.Engine (WithTags, WithPrefix), which would not inherit the tag.
-// The tag is added to the engine, so every handler registered on it receives the
-// tag, not only this one: a service that also sends to Datadog starts sending
-// appName there too. A service that must not change what its other handlers see
-// can build its engine with stats.NewEngine(..., stats.T("appName", name)) and
-// leave AppName empty.
-// AppName replaces an existing tag of the same name on the engine. Calling it
-// again on the same engine keeps a single tag (it is deduplicated by name), but
-// every call registers its handler again, so a handler shared between calls
-// receives each measure more than once.
+// It registers the handler on the engine and leaves the engine's tags alone. A
+// collector that names the owning service from a tag (o11y-prom-metric-collector
+// reads "service", then "appName") needs that tag on the series, so set it when the
+// engine is created, with stats.NewEngine(..., stats.T("appName", name)), or on
+// stats.DefaultEngine.Tags before the engine is used. Tags reach every handler on
+// the engine, a Datadog one included. A series that also carries a "service" tag is
+// named after it, whatever appName says.
+//
+// The registration is not synchronized with the engine's readers, so call it before
+// the engine is used from other goroutines. Every call registers its handler again,
+// so a handler shared between calls receives each measure more than once.
 //
 // It returns once the listener is bound, so a bad address is an error here rather
 // than a log line later. If the server stops on its own later, Done is closed and
@@ -123,15 +103,6 @@ func StartExporter(cfg ExporterConfig) (*Exporter, error) {
 	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		return nil, fmt.Errorf("prometheus: listen on %q: %w", cfg.Addr, err)
-	}
-
-	// Tag the engine only once the listener is bound, so a failed start leaves it untouched.
-	if cfg.AppName != "" {
-		tag := cfg.AppNameTag
-		if tag == "" {
-			tag = DefaultAppNameTag
-		}
-		engine.Tags = stats.SortTags(append(append([]stats.Tag{}, engine.Tags...), stats.T(tag, cfg.AppName)))
 	}
 
 	mux := http.NewServeMux()

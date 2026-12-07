@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -17,9 +18,9 @@ import (
 var scrapeClient = &http.Client{Timeout: 5 * time.Second}
 
 func TestStartExporter(t *testing.T) {
-	engine := stats.NewEngine("svc", stats.Discard, stats.T("env", "test"))
+	engine := stats.NewEngine("svc", stats.Discard, stats.T("env", "test"), stats.T("appName", "my-app"))
 
-	e, err := StartExporter(ExporterConfig{Addr: "127.0.0.1:0", AppName: "my-app", Engine: engine})
+	e, err := StartExporter(ExporterConfig{Addr: "127.0.0.1:0", Engine: engine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,20 +43,6 @@ func TestStartExporter(t *testing.T) {
 		if !strings.Contains(string(body), want) {
 			t.Errorf("missing %q in\n%s", want, body)
 		}
-	}
-}
-
-func TestStartExporterAppNameTag(t *testing.T) {
-	engine := stats.NewEngine("svc", stats.Discard)
-
-	e, err := StartExporter(ExporterConfig{Addr: "127.0.0.1:0", AppName: "x", AppNameTag: "service", Engine: engine})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer e.Shutdown(context.Background())
-
-	if got := engine.Tags; len(got) != 1 || got[0] != stats.T("service", "x") {
-		t.Errorf("tags = %v", got)
 	}
 }
 
@@ -199,32 +186,34 @@ func TestStartExporterDefaultEngine(t *testing.T) {
 	savedTags, savedHandler := stats.DefaultEngine.Tags, stats.DefaultEngine.Handler
 	t.Cleanup(func() { stats.DefaultEngine.Tags, stats.DefaultEngine.Handler = savedTags, savedHandler })
 
-	e, err := StartExporter(ExporterConfig{Addr: "127.0.0.1:0", AppName: "my-app"})
+	e, err := StartExporter(ExporterConfig{Addr: "127.0.0.1:0"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer e.Shutdown(context.Background())
 
-	for _, tag := range stats.DefaultEngine.Tags {
-		if tag == stats.T(DefaultAppNameTag, "my-app") {
-			return
-		}
+	if len(stats.DefaultEngine.Tags) != len(savedTags) {
+		t.Errorf("default engine tags = %v, want them unchanged", stats.DefaultEngine.Tags)
 	}
-	t.Errorf("default engine tags = %v, want %s=my-app", stats.DefaultEngine.Tags, DefaultAppNameTag)
+	stats.Incr("default_engine_probe")
+	stats.Flush()
+	if body := scrape(t, e); !strings.Contains(body, "default_engine_probe") {
+		t.Errorf("default engine measure missing from\n%s", body)
+	}
 }
 
-func TestStartExporterIsIdempotentOnTheTag(t *testing.T) {
-	engine := stats.NewEngine("svc", stats.Discard)
-	for i := 0; i < 2; i++ {
-		e, err := StartExporter(ExporterConfig{Addr: "127.0.0.1:0", AppName: "x", Engine: engine})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer e.Shutdown(context.Background())
+func scrape(t *testing.T, e *Exporter) string {
+	t.Helper()
+	res, err := scrapeClient.Get("http://" + e.Addr().String() + "/metrics")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(engine.Tags) != 1 {
-		t.Errorf("tags = %v, want one appName tag", engine.Tags)
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return string(body)
 }
 
 func TestExporterDoneAndErr(t *testing.T) {
@@ -322,13 +311,18 @@ func TestStartExporterFailedListenLeavesEngineUntouched(t *testing.T) {
 	}
 	defer taken.Close()
 
-	engine := stats.NewEngine("svc", stats.Discard, stats.T("env", "test"))
-	before := len(engine.Tags)
+	engine := stats.NewEngine("svc", stats.Discard)
+	h := &Handler{}
 
-	if _, err := StartExporter(ExporterConfig{Addr: taken.Addr().String(), AppName: "my-app", Engine: engine}); err == nil {
+	if _, err := StartExporter(ExporterConfig{Addr: taken.Addr().String(), Engine: engine, Handler: h}); err == nil {
 		t.Fatal("StartExporter on a taken address returned nil")
 	}
-	if got := len(engine.Tags); got != before {
-		t.Errorf("engine has %d tags after a failed start, want %d", got, before)
+
+	engine.Incr("after_failed_start")
+	engine.Flush()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	if strings.Contains(rec.Body.String(), "after_failed_start") {
+		t.Error("handler was registered on the engine although the listener failed")
 	}
 }

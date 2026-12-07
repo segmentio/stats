@@ -201,27 +201,28 @@ stats.Register(prometheus.DefaultHandler)
 http.Handle("/metrics", prometheus.DefaultHandler)
 ```
 
-To serve `/metrics` on its own port, and tag every series with the owning service
-so a collector can name it, `StartExporter` registers the handler and runs the
-server. It binds the listener before returning, so a bad address is an error:
+To serve `/metrics` on its own port, `StartExporter` registers the handler on the
+engine and runs the server. It binds the listener before returning, so a bad address
+is an error:
 
 ```go
-exp, err := prometheus.StartExporter(prometheus.ExporterConfig{
-    Addr:    ":9102",
-    AppName: "my-service", // adds appName="my-service" to the engine's tags
-})
+exp, err := prometheus.StartExporter(prometheus.ExporterConfig{Addr: ":9102"})
 if err != nil { ... }
 defer exp.Shutdown(ctx)
 ```
 
-The tag is added to the engine, so every handler on it gets it: a service that also
-sends to Datadog starts sending `appName` there too. To avoid that, create the
-engine with `stats.NewEngine(..., stats.T("appName", "my-service"))` and leave
-`AppName` empty. A collector that reads `service` before `appName` names a series
-after its `service` tag when it has one, so `appName` does not fix those.
+It does not change the engine's tags. A collector that names the owning service from
+a tag needs it on every series, so set it when you create the engine:
 
-Call it before deriving engines with `WithTags` or `WithPrefix`, which inherit the
-tags the engine has at that moment.
+```go
+engine := stats.NewEngine("app", nil, stats.T("appName", "my-service"))
+prometheus.StartExporter(prometheus.ExporterConfig{Addr: ":9102", Engine: engine})
+```
+
+or on `stats.DefaultEngine.Tags` before the engine is used. The tag reaches every
+handler on the engine, so a service that also sends to Datadog sends `appName` there
+too. A collector that reads `service` before `appName` names a series after its
+`service` tag when it has one, so `appName` does not fix those.
 
 `StartExporter` always starts its own listener. If the service already runs an HTTP
 server, skip it: register `prometheus.DefaultHandler` (or your own `Handler`) with
