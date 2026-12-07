@@ -541,7 +541,7 @@ func (d Decoder) decodeTimeFromType(t Type, to reflect.Value) (err error) {
 				_, err = time.Parse(time.RFC3339Nano, string(s))
 			}
 		}
-		*(to.Addr().Interface().(*time.Time)) = v
+		*to.Addr().Interface().(*time.Time) = v
 	}
 	return err
 }
