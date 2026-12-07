@@ -75,7 +75,10 @@ type Exporter struct {
 // engine. Neither write is synchronized with the engine's readers, so call it
 // before the engine is used from other goroutines, and before creating any engine
 // derived from cfg.Engine (WithTags, WithPrefix), which would not inherit the tag.
-// Calling it again on the same engine is safe: the tag is deduplicated by name.
+// AppName replaces an existing tag of the same name on the engine. Calling it
+// again on the same engine keeps a single tag (it is deduplicated by name), but
+// every call registers its handler again, so a handler shared between calls
+// receives each measure more than once.
 //
 // It returns once the listener is bound, so a bad address is an error here rather
 // than a log line later. If the server stops on its own later, Done is closed and
@@ -90,14 +93,6 @@ func StartExporter(cfg ExporterConfig) (*Exporter, error) {
 		engine = stats.DefaultEngine
 	}
 
-	if cfg.AppName != "" {
-		tag := cfg.AppNameTag
-		if tag == "" {
-			tag = DefaultAppNameTag
-		}
-		engine.Tags = stats.SortTags(append(append([]stats.Tag{}, engine.Tags...), stats.T(tag, cfg.AppName)))
-	}
-
 	handler := cfg.Handler
 	if handler == nil {
 		handler = &Handler{MetricTimeout: cfg.MetricTimeout}
@@ -110,6 +105,15 @@ func StartExporter(cfg ExporterConfig) (*Exporter, error) {
 	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		return nil, err
+	}
+
+	// Tag the engine only once the listener is bound, so a failed start leaves it untouched.
+	if cfg.AppName != "" {
+		tag := cfg.AppNameTag
+		if tag == "" {
+			tag = DefaultAppNameTag
+		}
+		engine.Tags = stats.SortTags(append(append([]stats.Tag{}, engine.Tags...), stats.T(tag, cfg.AppName)))
 	}
 
 	mux := http.NewServeMux()

@@ -13,6 +13,9 @@ import (
 	"github.com/segmentio/stats/v5"
 )
 
+// scrapeClient bounds every scrape so a stalled server fails the test instead of hanging it.
+var scrapeClient = &http.Client{Timeout: 5 * time.Second}
+
 func TestStartExporter(t *testing.T) {
 	engine := stats.NewEngine("svc", stats.Discard, stats.T("env", "test"))
 
@@ -25,12 +28,15 @@ func TestStartExporter(t *testing.T) {
 	engine.Add("requests", 3)
 	engine.Flush()
 
-	res, err := http.Get("http://" + e.Addr().String() + "/metrics")
+	res, err := scrapeClient.Get("http://" + e.Addr().String() + "/metrics")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer res.Body.Close()
-	body, _ := io.ReadAll(res.Body)
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for _, want := range []string{"svc_requests", `appName="my-app"`, `env="test"`} {
 		if !strings.Contains(string(body), want) {
@@ -101,7 +107,7 @@ func TestExporterShutdownTwice(t *testing.T) {
 func scrapeBody(t *testing.T, e *Exporter) string {
 	t.Helper()
 
-	res, err := http.Get("http://" + e.Addr().String() + "/metrics")
+	res, err := scrapeClient.Get("http://" + e.Addr().String() + "/metrics")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +293,13 @@ func TestExporterShutdownClosesConnectionsOnTimeout(t *testing.T) {
 	if _, err := conn.Write([]byte("GET /metrics HTTP/1.1\r\nHost: x\r\n")); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond)
+	// A completed scrape on a second connection shows the server accepted this one first, so
+	// Shutdown below sees it as in flight without relying on a fixed sleep.
+	res, err := scrapeClient.Get("http://" + e.Addr().String() + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
@@ -298,5 +310,23 @@ func TestExporterShutdownClosesConnectionsOnTimeout(t *testing.T) {
 	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, err := conn.Read(make([]byte, 1)); err == nil || os.IsTimeout(err) {
 		t.Errorf("connection still open after Shutdown timed out: %v", err)
+	}
+}
+
+func TestStartExporterFailedListenLeavesEngineUntouched(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+
+	engine := stats.NewEngine("svc", stats.Discard, stats.T("env", "test"))
+	before := len(engine.Tags)
+
+	if _, err := StartExporter(ExporterConfig{Addr: taken.Addr().String(), AppName: "my-app", Engine: engine}); err == nil {
+		t.Fatal("StartExporter on a taken address returned nil")
+	}
+	if got := len(engine.Tags); got != before {
+		t.Errorf("engine has %d tags after a failed start, want %d", got, before)
 	}
 }
