@@ -273,8 +273,10 @@ func TestExporterReportsServeFailure(t *testing.T) {
 	if e.Err() == nil {
 		t.Error("Err is nil after the listener failed")
 	}
-	if err := e.Shutdown(context.Background()); err == nil {
-		t.Error("Shutdown did not report the serve failure")
+	for i := 0; i < 2; i++ {
+		if err := e.Shutdown(context.Background()); err == nil || err != e.Err() {
+			t.Errorf("Shutdown #%d = %v, want the serve failure %v", i+1, err, e.Err())
+		}
 	}
 }
 

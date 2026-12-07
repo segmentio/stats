@@ -164,15 +164,18 @@ func (e *Exporter) Err() error {
 
 // Shutdown stops the server, waiting for in-flight scrapes until ctx is done, then
 // closing any connection still open. It returns the error that stopped the server
-// early, if any. The handler stays registered on the engine.
+// early if there was one, otherwise the error from shutting it down (ctx's, when it
+// expired). Calling it again is safe. The handler stays registered on the engine.
 func (e *Exporter) Shutdown(ctx context.Context) error {
 	err := e.server.Shutdown(ctx)
 	if err != nil {
 		e.server.Close() // ctx expired with scrapes in flight: do not leave them open
 	}
 	<-e.done
-	if err == nil {
-		err = e.err
+	// A serve failure is the cause of the stop, so report it ahead of the
+	// shutdown's own error (an expired ctx, for one).
+	if e.err != nil {
+		return e.err
 	}
 	return err
 }
