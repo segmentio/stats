@@ -1,5 +1,17 @@
 # History
 
+### Unreleased
+
+**`prometheus.StartExporter` serves `/metrics` in one call.**
+It registers a `Handler` on the engine (the default engine unless `Engine` is
+set) and serves it on `Addr` with a graceful `Shutdown`. It leaves the engine's
+tags alone: set an owner tag such as `appName` with
+`stats.NewEngine(..., stats.T("appName", name))`. Services that scrape through a
+collector no longer each carry their own copy of this setup. `Done` and `Err`
+report a server that stops on its own, `WriteTimeout` and `IdleTimeout` default
+to `DefaultWriteTimeout` and `DefaultIdleTimeout`, and `Shutdown` closes
+connections still open when its context expires.
+
 ### v5.13.0
 
 **The `prometheus` handler can serve the protobuf exposition, with created

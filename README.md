@@ -201,6 +201,33 @@ stats.Register(prometheus.DefaultHandler)
 http.Handle("/metrics", prometheus.DefaultHandler)
 ```
 
+To serve `/metrics` on its own port, `StartExporter` registers the handler on the
+engine and runs the server. It binds the listener before returning, so a bad address
+is an error:
+
+```go
+exp, err := prometheus.StartExporter(prometheus.ExporterConfig{Addr: ":9102"})
+if err != nil { ... }
+defer exp.Shutdown(ctx)
+```
+
+It does not change the engine's tags. A collector that names the owning service from
+a tag needs it on every series, so set it when you create the engine:
+
+```go
+engine := stats.NewEngine("app", nil, stats.T("appName", "my-service"))
+prometheus.StartExporter(prometheus.ExporterConfig{Addr: ":9102", Engine: engine})
+```
+
+or on `stats.DefaultEngine.Tags` before the engine is used. The tag reaches every
+handler on the engine, so a service that also sends to Datadog sends `appName` there
+too. A collector that reads `service` before `appName` names a series after its
+`service` tag when it has one, so `appName` does not fix those.
+
+`StartExporter` always starts its own listener. If the service already runs an HTTP
+server, skip it: register `prometheus.DefaultHandler` (or your own `Handler`) with
+`stats.Register` and mount it on your existing mux, as in the first example.
+
 `Handler` has no `NewHandler` constructor; `DefaultHandler` is a ready-to-use zero-config
 instance. Construct your own `&prometheus.Handler{}` literal instead if you need to set
 `TrimPrefix`, `MetricTimeout`, or `Buckets`.
