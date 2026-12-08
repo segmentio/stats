@@ -1,6 +1,6 @@
 # History
 
-### Unreleased
+### v5.14.0
 
 **`prometheus.StartExporter` serves `/metrics` in one call.**
 It registers a `Handler` on the engine (the default engine unless `Engine` is
